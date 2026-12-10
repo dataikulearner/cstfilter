@@ -161,3 +161,243 @@ Restore the files of step 0 (library, params, recipe code), rebuild the scope_a 
 - Code of the DSS recipes `SP_toplines_cumul` and `compute_SP_display` not seen: step 3 decides whether they need
   the one-line change.
 - Display history of older `period_run` (step 11): rebuild or Tableau filter, to agree with the dashboard developer.
+
+## 7. Changes to apply — new code only
+
+Add these blocks to the files already deployed (the version with the scope_b Sain / Douteux perimeters).
+Module path in this repository: `flows.riskflow`; use the module name of your project.
+Blocks marked **(A)** belong to the scope-level `source_filters`: if `source_filter_errors` and
+`apply_source_filters` already exist in your copy, skip them. Blocks marked **(B)** are the CST / non-CST perimeters.
+
+### 7.1 `flows/riskflow/params.py`
+
+**(B) Constants** — after `PERIMETERS_KEY = "perimeters"`, add `ALL_LINES_KEY` and add it to `SCOPE_ONLY_KEYS`:
+
+```python
+ALL_LINES_KEY = "all_lines"          # scope: False = no run on all lines, only the perimeters (scope_a CST / non-CST)
+SCOPE_ONLY_KEYS = ["label", RUNS_KEY, PERIMETERS_KEY, ALL_LINES_KEY]
+```
+
+**(A)+(B) Constants** — after `OPERATORS_VALUES = {...}`:
+
+```python
+# Source filters: applied to the RAW partition before any cleaning, in order: [{"name": str, "keep": Spark SQL}]
+SOURCE_FILTERS_KEY = "source_filters"                                    # (A)
+# A perimeter is defined by exactly one of:                              # (B)
+#   "filters"        simple column filters on cleaned values (scope_b Sain / Douteux)
+#   "source_filters" Spark SQL conditions on the RAW values, all TRUE (scope_a CST)
+#   "complement_of"  the name of a source_filters perimeter of the scope: every other line (scope_a non-CST)
+COMPLEMENT_KEY = "complement_of"
+PERIMETER_DEFINITIONS = ["filters", SOURCE_FILTERS_KEY, COMPLEMENT_KEY]
+```
+
+**`validate_params`** — inside the `for scope, block in scopes.items():` loop, right after
+`errors += perimeter_errors(scope, block.get(PERIMETERS_KEY) or {})`:
+
+```python
+        if block.get(ALL_LINES_KEY, True) is False and not block.get(PERIMETERS_KEY):                       # (B)
+            errors.append("scope '{}': {} is false but no perimeter is defined".format(scope, ALL_LINES_KEY))
+        errors += ["scope '{}': {}".format(scope, e) for e in source_filter_errors(block.get(SOURCE_FILTERS_KEY))]  # (A)
+```
+
+**(B) `perimeter_errors`** — inside the `for name, perimeter in perimeters.items():` loop, right after the
+`'label' is missing` check and BEFORE `filters = perimeter.get("filters") or {}`:
+
+```python
+        defined = [key for key in PERIMETER_DEFINITIONS if key in perimeter]
+        if len(defined) > 1:
+            errors.append("{}: define it with one of {}, not {}".format(where, PERIMETER_DEFINITIONS, defined))
+        if defined == [SOURCE_FILTERS_KEY]:
+            errors += ["{}: {}".format(where, e) for e in source_filter_errors(perimeter[SOURCE_FILTERS_KEY])]
+            if not perimeter[SOURCE_FILTERS_KEY]:
+                errors.append("{}: '{}' is empty".format(where, SOURCE_FILTERS_KEY))
+            continue
+        if defined == [COMPLEMENT_KEY]:
+            ref = perimeters.get(perimeter[COMPLEMENT_KEY])
+            if not isinstance(ref, dict) or SOURCE_FILTERS_KEY not in ref:
+                errors.append("{}: {} must name a perimeter of the scope defined by {}".format(
+                    where, COMPLEMENT_KEY, SOURCE_FILTERS_KEY))
+            continue
+```
+
+**(A) New function** — after `perimeter_errors`:
+
+```python
+def source_filter_errors(filters) -> list:
+    """Problems of a source_filters list: [{"name": non-empty str, unique, "keep": non-empty str}]; None = no filter"""
+    if filters is None:
+        return []
+    if not isinstance(filters, list):
+        return ["{} must be a list".format(SOURCE_FILTERS_KEY)]
+    errors, names = [], set()
+    for i, flt in enumerate(filters):
+        name = flt.get("name") if isinstance(flt, dict) else None
+        keep = flt.get("keep") if isinstance(flt, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            errors.append("{}[{}]: 'name' is missing".format(SOURCE_FILTERS_KEY, i))
+        elif name in names:
+            errors.append("{}[{}]: name {!r} used twice".format(SOURCE_FILTERS_KEY, i, name))
+        names.add(name)
+        if not isinstance(keep, str) or not keep.strip():
+            errors.append("{}[{}]: 'keep' (Spark SQL condition) is missing".format(SOURCE_FILTERS_KEY, i))
+    return errors
+```
+
+**(B) New function** — after `list_runs`:
+
+```python
+def scope_perimeters(params: dict, scope: str) -> list:
+    """Perimeters computed for a scope, None = all lines (first, unless the scope sets all_lines to false)
+    e.g. scope_b: [None, "sain", "douteux"]; scope_a: ["cst", "non_cst"]"""
+    block = params[SCOPES_KEY][scope]
+    return ([None] if block.get(ALL_LINES_KEY, True) is not False else []) + list(block.get(PERIMETERS_KEY) or {})
+```
+
+**(B) `list_run_sets`** — replace its loop on the perimeters (`[None] + list(...)`) by:
+
+```python
+    return [(scope, version, perimeter)
+            for scope, version in list_runs(params)
+            for perimeter in scope_perimeters(params, scope)]
+```
+
+**(B) `resolve_run_params`** — right after `flat[LINE_FILTERS_KEY] = dict(block_p.get("filters") or {})`:
+
+```python
+    # Raw-value perimeter (scope_a CST / non-CST): the conditions, and whether the run keeps their complement
+    if COMPLEMENT_KEY in block_p:
+        flat["perimeter_filters"] = list(perimeters[block_p[COMPLEMENT_KEY]][SOURCE_FILTERS_KEY])
+        flat["perimeter_negate"] = True
+    else:
+        flat["perimeter_filters"] = list(block_p.get(SOURCE_FILTERS_KEY) or [])
+        flat["perimeter_negate"] = False
+```
+
+### 7.2 `flows/riskflow/pre_processing.py`
+
+**(A) Import** — with the other imports:
+
+```python
+from flows.riskflow.params import source_filter_errors
+```
+
+**`DEFAULTS`** — add these keys (before `"line_filters": {}`):
+
+```python
+    # (A) business perimeter of the scope: [{"name", "keep": Spark SQL}], on the RAW partition; [] = no filter
+    "source_filters": [],
+    # (B) raw-value perimeter of the run (scope_a CST / non-CST), set by params.resolve_run_params;
+    # perimeter_negate True keeps every OTHER line (non-CST), NULL included
+    "perimeter_filters": [],
+    "perimeter_negate": False,
+```
+
+**`resolve_config`** — right after `cfg["line_filters"] = resolve_line_filters(...)`, before `return cfg`:
+
+```python
+    errors = source_filter_errors(cfg["source_filters"])                                          # (A)
+    errors += ["perimeter_filters: " + e for e in source_filter_errors(cfg["perimeter_filters"])]  # (B)
+    if cfg["perimeter_negate"] and not cfg["perimeter_filters"]:                                   # (B)
+        errors.append("perimeter_negate needs perimeter_filters")
+    if errors:
+        raise ValueError("riskflow: " + "; ".join(errors))
+    cfg["source_filters"] = list(cfg["source_filters"] or [])
+    cfg["perimeter_filters"] = list(cfg["perimeter_filters"] or [])
+```
+
+**New functions** — in the "Spark steps" section, e.g. after `_cache_put`:
+
+```python
+def apply_source_filters(df, filters, context):                                                    # (A)
+    """Keep the lines for which every source filter is TRUE, in order; names the filter that fails"""
+    for flt in filters:
+        try:
+            df = df.filter(F.expr(flt["keep"]))
+        except Exception as exc:                       # ParseException, AnalysisException: say which filter
+            raise ValueError("riskflow: source filter {!r} on {}: {}".format(flt["name"], context, exc)) from exc
+    return df
+
+
+def perimeter_condition(filters, negate=False):                                                    # (B)
+    """IN when every condition is TRUE (NULL counts as FALSE); negate=True gives exactly the other lines"""
+    inside = F.lit(True)
+    for flt in filters:
+        inside = inside & F.coalesce(F.expr(flt["keep"]), F.lit(False))
+    return ~inside if negate else inside
+
+
+def apply_perimeter_filters(df, filters, negate, context):                                         # (B)
+    """Keep the lines of a raw-value perimeter (or of its complement)"""
+    try:
+        return df.filter(perimeter_condition(filters, negate))
+    except Exception as exc:                           # ParseException, AnalysisException
+        raise ValueError("riskflow: perimeter filters {} on {}: {}".format(
+            [flt["name"] for flt in filters], context, exc)) from exc
+
+
+def source_filter_report(df, filters, measures=None):                                              # (B)
+    """Lines (and sums of measures) left after each filter, cumulative, in ONE Spark job:
+    [{"step", "n_lines", <measure>}], first step "source" = the whole partition"""
+    measures = list(measures or [])
+    conditions = [F.lit(True)]
+    for flt in filters:
+        conditions.append(conditions[-1] & F.coalesce(F.expr(flt["keep"]), F.lit(False)))
+    aggs = []
+    for i, kept in enumerate(conditions):
+        aggs.append(F.sum(F.when(kept, 1).otherwise(0)).alias("n{}".format(i)))
+        aggs += [F.sum(F.when(kept, F.col(m).cast("double"))).alias("m{}_{}".format(i, j))
+                 for j, m in enumerate(measures)]
+    row = df.agg(*aggs).collect()[0]
+    names = ["source"] + [flt["name"] for flt in filters]
+    return [dict([("step", name), ("n_lines", row["n{}".format(i)] or 0)]
+                 + [(m, row["m{}_{}".format(i, j)]) for j, m in enumerate(measures)])
+            for i, name in enumerate(names)]
+```
+
+**`enrich_data_period_riskflow`** — right after `check_required_columns(...)` and BEFORE `df = _select_and_cast(df, cfg)`:
+
+```python
+    if cfg["source_filters"]:                                                                       # (A)
+        # Before _select_and_cast: on the raw values, and the filter columns need not be in the registry
+        df = apply_source_filters(df, cfg["source_filters"], "{} {}".format(table_path, pid))
+    if cfg["perimeter_filters"]:                                                                    # (B)
+        # Raw values too: the CST conditions, or every other line (non-CST)
+        df = apply_perimeter_filters(df, cfg["perimeter_filters"], cfg["perimeter_negate"],
+                                     "{} {}".format(table_path, pid))
+        logger.info("riskflow: perimeter {} {}".format("NOT" if cfg["perimeter_negate"] else "",
+                                                       [flt["name"] for flt in cfg["perimeter_filters"]]))
+```
+
+No change to `_cache_key`: it already reads every key of `DEFAULTS`, so CST and non-CST get different cache entries.
+
+### 7.3 Recipe `compute_SP_agg`
+
+**(B)** Replace the loop on the perimeters (`for perimeter in [None] + list(...):`) by:
+
+```python
+        for perimeter in ap.scope_perimeters(params, scope):
+```
+
+Check that the enrichment kwargs are built from `DEFAULTS` (then `perimeter_filters` / `perimeter_negate` are passed):
+
+```python
+    kwargs = {k: run[k] for k in pp.DEFAULTS if k in run}
+```
+
+Same two checks in every other recipe that builds runs (`rag/find_perimeter_loops.py` lists them).
+
+### 7.4 Params file
+
+**(B)** Merge `config/riskflow_scope_a_perimeters.json` into `scopes.scope_a` of the params file: keys `all_lines` and
+`perimeters` (the five `source_filters` of CST, and `non_cst` = `complement_of: cst`).
+
+### 7.5 New files (copy as they are)
+
+| File | Role |
+|---|---|
+| `config/riskflow_scope_a_perimeters.json` | CST filters and non-CST complement |
+| `tests/test_scope_a_runs.py`, `tests/test_scope_a_filters_sqlite.py` | pure tests (run anywhere) |
+| `tests/test_riskflow_source_filters.py` | Spark tests of the filters |
+| `rag/check_source_filters.py` | notebook: filters on real partitions |
+| `rag/find_perimeter_loops.py` | notebook: recipes to update |
+| `rag/check_scope_a_spagg_reconciliation.py` | notebook: CST + non-CST = before |
