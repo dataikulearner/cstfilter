@@ -1,0 +1,34 @@
+{
+  "all_lines": false,
+  "perimeters": {
+    "cst": {
+      "label": "CST",
+      "source_filters": [
+        {
+          "name": "F1 substitution inflow/outflow",
+          "keep": "NOT (ind_substi_inflow_outflow <=> 'Y')"
+        },
+        {
+          "name": "F2 classe expo and sous-type risque",
+          "keep": "NOT (cd_classe_expo <=> 'Dduct_EL-P') AND (cd_sous_type_risque IN ('SR_CC', 'SR_AAR', 'SR_CVA', 'SR_EQ') OR ((cd_sous_type_risque <=> 'SR_TITRI') AND (trim(ind_ven_csv) IN ('0') OR ind_ven_csv IS NULL) AND (trim(ind_transfert_risque) IN ('1', '2') OR ind_transfert_risque IS NULL)))"
+        },
+        {
+          "name": "F3 transfert de risque RCCB4 / TITB4",
+          "keep": "NOT (((cd_type_fichier_encours <=> 'RCCB4') AND (ind_transfert_risque IN ('1', '2') AND ind_transfert_risque IS NOT NULL)) OR ((cd_type_fichier_encours <=> 'TITB4') AND NOT (cd_uds_source_detail <=> 'MOD_SAISIE') AND (cd_sous_type_risque <=> 'SR_CC') AND (ind_transfert_risque IN ('1', '2') AND ind_transfert_risque IS NOT NULL)))"
+        },
+        {
+          "name": "F4 titrisation, CVA, EQ, deductions",
+          "keep": "NOT ((cd_sous_type_risque IN ('SR_TITRI', 'SR_CVA', 'SR_EQ') OR cd_sous_type_risque IS NULL) OR cd_classe_expo IN ('Dduct_EL-P', 'B_EQ'))"
+        },
+        {
+          "name": "F5 extra filter RMSEC4",
+          "keep": "NOT (cd_type_fichier_encours <=> 'RMSEC4')"
+        }
+      ]
+    },
+    "non_cst": {
+      "label": "non-CST",
+      "complement_of": "cst"
+    }
+  }
+}
