@@ -401,3 +401,69 @@ Same two checks in every other recipe that builds runs (`rag/find_perimeter_loop
 | `rag/check_source_filters.py` | notebook: filters on real partitions |
 | `rag/find_perimeter_loops.py` | notebook: recipes to update |
 | `rag/check_scope_a_spagg_reconciliation.py` | notebook: CST + non-CST = before |
+| `rag/run_tests.py` | notebook: runs the unit tests on DSS |
+
+## 8. How to test and run
+
+### 8.1 On a laptop (pure tests, no Spark needed)
+
+```bash
+git clone https://github.com/dataikulearner/cstfilter && cd cstfilter
+python -m unittest tests.test_riskflow_params tests.test_scope_a_runs tests.test_scope_a_filters_sqlite -v
+```
+
+Expected: `Ran 24 tests ... OK`. These check the params logic and the JSON filters themselves (run in SQLite).
+
+Spark tests too (needs Java 8/11/17 and `pip install "pyspark==3.5.*"`):
+
+```bash
+python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+Expected: every test OK. Without pyspark, the two Spark modules fail on `import pyspark`: that is not a code error.
+
+### 8.2 On DSS DEV (unit tests, before touching the flow)
+
+1. Project library (Lib > Python): add `tests/` (with an empty `__init__.py`) and `config/riskflow_scope_a_perimeters.json`
+   next to `flows/`. The library files `flows/riskflow/params.py` and `pre_processing.py` must already contain the
+   changes of section 7.
+2. New Python notebook, PySpark kernel, code environment of the flow. Paste `rag/run_tests.py` and run it.
+3. Expected last line: `RESULT: OK - 40 run, 0 failures, 0 errors, 0 skipped` (24 pure + 16 Spark tests).
+   A failure names the test and the assertion: fix before going further.
+
+### 8.3 On DSS DEV (real data, in this order)
+
+| # | When | Notebook / action | Expected output |
+|---|---|---|---|
+| 1 | before any change | `rag/check_scope_a_spagg_reconciliation.py`, call `snapshot()` | `snapshot: N rows, runs [..._v2x1, ..._v3x1]`; dataset `SP_agg_scope_a_before` created |
+| 2 | after the library update | `rag/run_tests.py` (8.2) | `RESULT: OK` |
+| 3 | after the library update | `rag/find_perimeter_loops.py` | every recipe that builds runs shows `uses scope_perimeters / list_run_sets (OK)`; none shows `hardcoded all-lines run` |
+| 4 | after merging the params (7.4) | `rag/check_source_filters.py` (set `PARTITIONS` to the partitions to check) | table of lines / EAD / RWA per filter, then `CST + non-CST ... -> OK` and `CST cd_sous_type_risque = ['SR_AAR', 'SR_CC'] -> OK` for each partition |
+| 5 | | send the `= CST` lines and EAD to the business owner | written OK before step 6 |
+| 6 | | build the flow for scope_a (8.4) | builds green |
+| 7 | after the build | `rag/check_scope_a_spagg_reconciliation.py`, call `check()` | runs end with `_cst` / `_non_cst` only, then `RECONCILIATION OK` |
+| 8 | after the build | rebuild one scope_b partition, compare with the previous output | identical (scope_b is not changed) |
+
+### 8.4 Running the flow
+
+Build, for scope_a and the current `period_run`, in this order (a scenario with these build steps, or a recursive
+build of the last dataset):
+
+1. `SP_agg`: every `period` partition of the scope_a runs (all periods of `periods_str`, both versions);
+2. `SP_toplines_cumul`;
+3. `SP_agg_focus_model`;
+4. `SP_anomalies`;
+5. display recipe: `SP_top_seg`, `SP_display_seg`, `SP_display_toplines`.
+
+Checks on the outputs (Explore or a SQL notebook):
+
+```sql
+-- runs written for scope_a: only the CST / non-CST ids
+SELECT id_set_parameters_clone, COUNT(*) FROM SP_agg WHERE scope_clone = 'scope_a' GROUP BY 1;
+-- display: perimeters_list never NULL for scope_a, two values
+SELECT perimeters_list, version_clone, COUNT(*) FROM SP_top_seg
+WHERE id_set_parameters_clone = 'scope_a' GROUP BY 1, 2;
+```
+
+Expected: `SP_agg` holds `riskflow_scope_a_<version>_cst` and `_non_cst` only; `perimeters_list` is `CST` or `non-CST`.
+In the run logs of `SP_agg`, every scope_a partition logs `perimeter  [F1 ..]` (CST) and `perimeter NOT [F1 ..]` (non-CST).
