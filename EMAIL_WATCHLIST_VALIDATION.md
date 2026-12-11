@@ -1,6 +1,6 @@
-# Email to the scope_b business owner — Watchlist perimeter: 2026Q2 results to validate
+# Email to the business owners — Watchlist perimeter (scope_b) and CST / non-CST perimeters (scope_a)
 
-**Subject:** RiskFlow – Watchlist perimeter (scope_b): 2026Q2 results to validate
+**Subject:** RiskFlow – new perimeters: Watchlist (scope_b) and CST / non-CST (scope_a)
 
 Hi,
 
@@ -50,5 +50,26 @@ Could you please confirm the following points:
 6. The 8,285 lines without rating are in neither Sain nor Douteux. Should they stay outside both perimeters?
 
 Once you confirm, the Watchlist will be added to the perimeter filter of the dashboard.
+
+## scope_a: CST / non-CST perimeters (for information)
+
+The CST / non-CST split requested by the scope_a business owner (definition confirmed on 04/12/2026) is also in production.
+
+How it is built:
+- CST = lines that meet the five business filters FILTER_1 to FILTER_5 (substitution, exposure class / risk sub-type, risk transfer, securitisation / CVA / EQ, risk file), applied on the raw values of facility_lines.
+- non-CST = every other line, including the lines where a condition cannot be evaluated (empty value).
+- CST + non-CST = all scope_a lines: no line is lost or counted twice.
+- Each perimeter is computed as its own run, with its own history, thresholds and anomalies. scope_a no longer has an "all lines" run.
+- In the outputs and the dashboard, `perimeters_list` is always `CST` or `non-CST` for scope_a.
+
+Results for 2026Q2 (scope_a, [version]):
+
+| Perimeter | Lines | % of lines |
+| --- | --- | --- |
+| All scope_a lines | [ ] | 100% |
+| CST | [ ] | [ ]% |
+| non-CST | [ ] | [ ]% |
+
+CST contains only the risk sub-types SR_CC and SR_AAR.
 
 Best regards
