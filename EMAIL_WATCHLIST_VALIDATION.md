@@ -62,13 +62,15 @@ How it is built:
 - Each perimeter is computed as its own run, with its own history, thresholds and anomalies. scope_a no longer has an "all lines" run.
 - In the outputs and the dashboard, `perimeters_list` is always `CST` or `non-CST` for scope_a.
 
-Results for 2026Q2 (scope_a, [version]):
+Results for 2026Q2 (scope_a, both run versions):
 
-| Perimeter | Lines | % of lines |
-| --- | --- | --- |
-| All scope_a lines | [ ] | 100% |
-| CST | [ ] | [ ]% |
-| non-CST | [ ] | [ ]% |
+| Perimeter | v2x1 lines | % | v3x1 lines | % |
+| --- | --- | --- | --- | --- |
+| All scope_a lines | 5,668,051 | 100% | 5,737,383 | 100% |
+| CST | 4,994,460 | 88.1% | 5,063,835 | 88.3% |
+| non-CST | 673,591 | 11.9% | 673,548 | 11.7% |
+
+Checked on the lines: CST + non-CST = all scope_a lines for both versions, and no line is outside the two perimeters.
 
 CST contains only the risk sub-types SR_CC and SR_AAR.
 
